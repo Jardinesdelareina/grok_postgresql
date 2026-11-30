@@ -1,0 +1,44 @@
+---
+- name: "Проверить Docker"
+  ansible.builtin.command: docker version --format '{{ "{{" }}.Server.Version{{ "}}" }}'
+  register: docker_version
+  changed_when: false
+  failed_when: docker_version.rc != 0
+
+- name: "Показать версию Docker"
+  ansible.builtin.debug:
+    msg: "Docker {{ docker_version.stdout }}"
+
+- name: "Проверить docker compose"
+  ansible.builtin.command: docker compose version
+  register: compose_version
+  changed_when: false
+  failed_when: compose_version.rc != 0
+
+- name: "Показать версию docker compose"
+  ansible.builtin.debug:
+    msg: "{{ compose_version.stdout }}"
+
+- name: "Проверить .env"
+  ansible.builtin.stat:
+    path: "{{ project_dir }}/{{ env_file }}"
+  register: env_stat
+
+- name: "Создать .env из .env.example (если нет)"
+  ansible.builtin.copy:
+    src: "{{ project_dir }}/.env.example"
+    dest: "{{ project_dir }}/{{ env_file }}"
+    remote_src: true
+  when: not env_stat.stat.exists
+
+- name: "Проверить, что порт 5432 свободен (локальный PostgreSQL не мешает)"
+  ansible.builtin.shell: |
+    ss -tlnp | grep -q ':5432 ' && echo "busy" || echo "free"
+  register: port_5432
+  changed_when: false
+  failed_when: false
+
+- name: "Предупреждение, если 5432 занят"
+  ansible.builtin.debug:
+    msg: "Порт 5432 занят. Остановите службу или смените порт в compose"
+  when: port_5432.stdout == "busy"

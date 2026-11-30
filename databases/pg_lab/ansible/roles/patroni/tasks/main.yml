@@ -1,0 +1,15 @@
+---
+- name: "Ждать Leader в кластере Patroni (до 120 с)"
+  ansible.builtin.include_tasks: wait.yml
+
+- name: "Показать ha-status"
+  ansible.builtin.command: >
+    docker exec {{ pg_container_prefix }}{{ patroni_nodes[0] }}
+    {{ patroni_ctl_cmd }} list
+  register: ha_status
+  changed_when: false
+  failed_when: false
+
+- name: "ha-status"
+  ansible.builtin.debug:
+    msg: "{{ ha_status.stdout_lines }}"

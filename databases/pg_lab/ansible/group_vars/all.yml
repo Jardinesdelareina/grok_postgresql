@@ -1,0 +1,9 @@
+project_dir: /mnt/d/grok_postgresql/databases/pg_lab
+compose_file: compose/docker-compose.yml
+env_file: .env
+patroni_ctl_cmd: "patronictl -c /etc/patroni/patroni.yml"
+patroni_nodes:
+  - pg1
+  - pg2
+  - pg3
+pg_container_prefix: pg-lab-

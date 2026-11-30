@@ -2,12 +2,16 @@
 
 ## Запуск (Windows 11 + Docker Desktop + WSL2)
 1. Скопировать `.env.example` в `.env` (или `make setup`)
-2. `make up` — поднять кластер (Patroni выберет лидера, `post_bootstrap` накатит seed)
+2. `make up` — поднять кластер через **Ansible** (Patroni выберет лидера, `post_bootstrap` накатит seed)
 3. `make ha-status` — проверить роли (Leader / Replica / Sync Standby, lag)
 4. `make load` — нагрузка 60 с (PgBouncer → HAProxy → primary)
 5. Grafana: http://localhost:3000 (admin/admin) → datasource Prometheus http://prometheus:9090 → дашборд ID 9628
 
-## Что есть сейчас (v0.4)
+**Требования:** Docker Desktop (WSL2-интеграция включена), Ansible (`sudo apt install -y ansible`).
+
+---
+
+## Что есть сейчас (v0.5)
 
 ### HA-кластер
 - **3 ноды PostgreSQL** (`pg1`, `pg2`, `pg3`) под **Patroni 4.1.5**
@@ -16,6 +20,14 @@
 - **Streaming replication** (`use_pg_rewind`, `use_slots`)
 - **Автоматический failover** (TTL 30 с), **плановый switchover** (`patronictl switchover`)
 - **Синхронная репликация** (strict, RPO=0): `synchronous_mode: on` + `synchronous_mode_strict: true` в `bootstrap.dcs`
+
+### Ansible (v0.5) — IaC
+- **`ansible/playbook.yml`** — декларативный «поднять кластер с нуля»
+- **Роли:** `preflight` → `compose_etcd` → `perms` → `compose_all` → `patroni` → `seed` → `monitoring`
+- **`make up`** → `ansible-playbook` (идемпотентно, `changed=0` при повторе)
+- **`make reset`** → `ansible-playbook -e reset=true` (снести тома + etcd, поднять с нуля)
+- **Структура:** `ansible/roles/<name>/tasks/main.yml` (стандарт Ansible)
+- **Инвентарь:** `ansible/inventory/hosts.yml` (`localhost` для Docker, можно расширить на хосты)
 
 ### Точки входа
 - **HAProxy primary** — `localhost:5000` (запись)
@@ -47,19 +59,22 @@
 - **`init.sql`** — создание `shop` + `\c shop` + схема + данные (один `psql`, `\c` работает для всего файла)
 - Меняете SQL — меняется то, что накатывается при следующем `make reset`
 
-### Makefile (динамический лидер)
-`setup/init-perms/build/up/down/reset/etcd-reset/verify/load/stats/psql/pgb/logs/backup-now/verify-backup/restore-to-point/drop-for-pitr/start-restore-check/stop-restore-check/ha-status/ha-failover/ha-switchover/ha-restart`
-- **`PATRONI_CTL`** / **`LEADER`** — **ленивые** (`define` + `$(call ...)`), **не** **при** **старте** `make` — **лидер** **может** **смениться**
-- **`psql`**, **`backup-now`**, **`verify-backup`**, **`ha-*`** — **на** **текущем** **лидере** (**динамически**)
-- **`restore-to-point`** — **чистый** **том** (`docker rm -f` + `volume rm` + `chown` + `restore`)
-- **`reset`** — `down -v` + `volume rm` + `up etcd` + `etcdctl del` + **`init-perms`** + `up -d` + **ждать** `Leader`
+### Makefile (v0.5 — Ansible + параллельный v0.4)
+- **`make up`** / **`make reset`** — через **Ansible** (`ansible-playbook`)
+- **`make ha-status`**, **`make psql`**, **`make backup-now`**, **`make restore-to-point`** — **Docker** (быстрые команды, Ansible избыточен)
+- **`make v04-up`**, **`make v04-ha-status`**, **`make v04-reset`** — **v0.4** (Docker, без Ansible), через **`Makefile.v04`**
+- **`PATRONI_CTL`** / **`LEADER`** — **ленивые** (`define` + `$(call ...)`), **не** при старте `make` — лидер может смениться
+- **`psql`**, **`backup-now`**, **`verify-backup`**, **`ha-*`** — на **текущем лидере** (динамически)
+- **`restore-to-point`** — **чистый** том (`docker rm -f` + `volume rm` + `chown` + `restore`)
+- **`reset`** — через **Ansible** (`compose_etcd` → `perms` → `compose_all` → `patroni` → `seed` → `monitoring`)
+
 
 ## Этапы
 - [x] v0.1: 1 нода, PgBouncer, мониторинг, нагрузка
 - [x] v0.2: pgBackRest + LocalStack S3 + WAL-архив + PITR
 - [x] v0.3: etcd + Patroni (3 ноды) + HAProxy + failover/switchover + seed через `post_bootstrap`
 - [x] v0.4: Alertmanager + 10 алертов + sync replication (strict) + PITR на кластере
-- [ ] v0.5: Ansible-роль (поднять с нуля) + `make up` из IaC
+- [x] v0.5: Ansible-роль (поднять с нуля) + `make up` из IaC + идемпотентность
 - [ ] v0.6: k8s (CloudNativePG/Zalando)
 
 ## Полезные команды диагностики
@@ -71,6 +86,13 @@
 - `make ha-restart` — `patronictl restart pg-lab`
 - `psql ...:5000 -c "select pg_is_in_recovery();"` → `f` (primary)
 - `psql ...:5001 -c "select pg_is_in_recovery();"` → `t` (replica)
+
+### Ansible (v0.5)
+- `make up` — `ansible-playbook playbook.yml` (идемпотентно)
+- `make reset` — `ansible-playbook playbook.yml -e reset=true` (снести тома + etcd)
+- `make ansible-syntax` — `--syntax-check` (проверка синтаксиса, без выполнения)
+- **`--check`** — **dry-run** (не выполняет `command`/`shell`) — **не** используйте для Docker
+- **`ansible-playbook -vvv`** — подробный вывод (для диагностики)
 
 ### Seed и БД
 - Seed — автоматически при bootstrap (`post_bootstrap`). Для «накатить поверх» — `make reset` (снести тома) или ручной `psql -f`.
@@ -96,6 +118,14 @@
 - **Тест:** `docker stop` всех трёх → `sleep 90` → `curl :9090/api/v1/alerts` → `PostgresDown` → `docker start` → inactive
 - **UI:** `:9093/#/alerts`, `:9090/rules`, `:9090/alerts`
 
+### Параллельный v0.4 (Docker, без Ansible)
+- `make v04-up` — `docker compose up -d` (как v0.4)
+- `make v04-ha-status` — `patronictl list` (v0.4)
+- `make v04-reset` — `down -v` + `volume rm` + `up etcd` + `etcdctl del` + `init-perms` + `up -d` (v0.4)
+- `make v04-psql` — `psql` в лидера (v0.4)
+- `make v04-backup-now` — full backup (v0.4)
+- **`Makefile.v04`** — старый `Makefile` (v0.4), вызывается через `make -f Makefile.v04 <target>` (или обёртки `v04-*` в `Makefile`)
+
 ## Grafana
 http://localhost:3000 (admin / admin)
 Connections → Data Sources → Prometheus → URL `http://prometheus:9090` → Save & test
@@ -103,12 +133,32 @@ Dashboards → Import → ID 9628 → datasource Prometheus → Import
 
 ## Ключевые решения и trade-off
 
+### Ansible (v0.5)
+- **Ansible не заменяет Docker** — управляет им (`docker compose up -d` внутри ролей).
+- **`make up` → `ansible-playbook`** — декларативно, идемпотентно, с проверками.
+- **`roles/<name>/tasks/main.yml`** — стандарт Ansible (`main.yml` — главный, другие — через `include_tasks`).
+- **`preflight` → `compose_etcd` → `perms` → `compose_all` → `patroni` → `seed` → `monitoring`** — порядок важен (`perms` до `up -d`, `etcd` до `patroni`).
+- **`perms`** — `volume create` + `chown` **до** `up -d` (иначе `initdb: Permission denied` — `pgdata` от root).
+- **`compose_etcd`** — `down -v`, `volume rm`, `up etcd`, `etcdctl del` (если `reset=true`).
+- **`compose_all`** — `up -d` (всё, `pgdata` уже `postgres`).
+- **`patroni`** — `until Leader` (120 с), **любая живая нода**.
+- **`seed`** — `customers` на **лидере** (динамически), `until 1000` (60 с).
+- **`monitoring`** — `uri` Prometheus `/api/v1/targets`, Alertmanager `/api/v2/status`.
+- **`changed=0`** при повторе — `when` (`chown` только если не `postgres`, `etcd` только если не running, `del` только если ключи есть).
+- **`changed=1`** — `compose_all` (Docker не даёт состояние) — честно нормально.
+- **`backup`** — **удалён** из `up` (отдельная `make backup-now`), иначе `changed` каждый раз.
+
+### Параллельный v0.4 (Docker)
+- **`Makefile.v04`** — старый `Makefile` (v0.4), вызывается через `make -f Makefile.v04 <target>`.
+- **Обёртки** `v04-*` в основном `Makefile` — `make v04-up`, `make v04-ha-status`.
+- **Один стенд** (одни тома/контейнеры) — нельзя одновременно v0.4 и v0.5, переключаться (`make down` → `make v04-up`).
+
 ### HA (v0.3)
 - **Patroni = PID 1** (`entrypoint: /bin/bash -c`, `command: exec patroni ...`), `user: postgres`. Entrypoint `postgres` **не участвует**.
 - **Один путь в контейнере** (`/etc/patroni/patroni.yml`), **разные файлы снаружи**. `command` одинаковый, mount — разный.
 - **`etcd3:`** (v3), не `etcd:` (v2). etcd 3.5 **удалил** v2.
 - **`restapi.listen: 0.0.0.0:8008`** у всех трёх, наружу `8008`/`8009`/`8010`.
-- **Лидер — кто первым захватил ключ в etcd** (CAS), не «pg1». Makefile `LEADER` динамический.
+- **Лидер — кто первым захватил ключ в etcd** (CAS), не «pg1». `LEADER` динамический.
 - **`init-perms`** — `chown postgres:postgres` на тома (`pg1data`/`pg2data`/`pg3data` + `pgdata_restore`).
 - **Чистка etcd** (`etcdctl del --prefix /pg-lab/`) — если bootstrap «застрял».
 - **`data_dir` пуст** для bootstrap.
@@ -143,15 +193,18 @@ Dashboards → Import → ID 9628 → datasource Prometheus → Import
 - **Transaction pooling** — ломает `SET` на сессию, prepared statements, advisory locks.
 - **PgBouncer → HAProxy** (`haproxy:5000`), не на ноду — при failover не перенастраивать.
 
-## Типовые проблемы и фикс (v0.4)
+## Типовые проблемы и фикс (v0.5)
 
 | Симптом | Причина | Фикс |
 |---|---|---|
+| `docker: command not found` в Ansible | WSL-интеграция Docker Desktop выключена | Docker Desktop → Settings → Resources → WSL Integration → включить |
 | `pull access denied for pg-lab/postgres` | образ удалён, `init-perms` до `build` | `make build` перед `make up`, или `init-perms: build` в Makefile |
 | `port is already allocated` на 5432 | локальный PostgreSQL Windows | остановить службу или сменить порт на `55432` |
 | `Can not find suitable configuration` | `etcd:` вместо `etcd3:` / CRLF / `command` на несуществующий файл | `etcd3:`; `sed -i 's/\r$//'`; `command: patroni /etc/patroni/patroni.yml` у всех |
-| `initdb: Permission denied` | том принадлежит root | `make init-perms` (chown) |
+| `initdb: Permission denied` | том принадлежит root | `perms` роль (`volume create` + `chown` **до** `up -d`); `make init-perms` |
 | `waiting for leader to bootstrap` | `data_dir` не пуст / etcd «помнит» bootstrap | `make reset` (тома + etcd); `rm -rf /home/postgres/pgdata/data` |
+| `docker exec requires at least 2 arguments` | `\n` в `shell` (`docker exec pg1\npsql`) | `shell: >` (folded) или `command: argv` (массив) |
+| `seed FAILED` — `customers` нет | seed на `pg1` (replica), не на лидере | `seed` роль — лидер (динамически); `until customers` |
 | HAProxy `Exited (1)`, `Missing LF on last line` | нет `\n` в конце `haproxy.cfg` | `printf '\n' >> config/haproxy/haproxy.cfg` |
 | `connection refused` на 5000/5001 | HAProxy мёртв | `docker logs pg-lab-haproxy`, фикс конфига, restart |
 | `database "shop" does not exist` | seed не применён / в `postgres`, а не в `shop` | `post_bootstrap` + `init.sql` (`\c shop`); `chmod +x` |
@@ -164,3 +217,5 @@ Dashboards → Import → ID 9628 → datasource Prometheus → Import
 | `[047] Permission denied` при restore | том `pgdata_restore` от root | `chown postgres:postgres` после `create` |
 | `FATAL: recovery ended before target` | WAL до `T` нет в архиве | `make backup-now` **до** drop; `T` после backup, до drop; `sleep 120` |
 | `database "shop" does not exist` на 5433 | `postgres` без `-D` (initdb в `/var/lib/postgresql/data`) | `postgres -D /home/postgres/pgdata/data` в `start-restore-check` |
+| `changed=8` при повторе `make up` | `command`/`shell` всегда `changed` | `changed_when: false` / `when` (уже в ролях v0.5) |
+

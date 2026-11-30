@@ -1,6 +1,7 @@
 SHELL := /bin/bash
 COMPOSE := docker compose -f compose/docker-compose.yml --env-file .env
 
+# Клиентская точка входа (HAProxy → primary)
 PRIMARY_URL := postgresql://postgres:$${POSTGRES_PASSWORD:-postgres}@localhost:5000/shop
 
 # ============================================================
@@ -21,10 +22,11 @@ define patroni_leader
 $$(docker exec $(call patroni_ctl) patronictl -c /etc/patroni/patroni.yml list 2>/dev/null | awk '/Leader/ {print $$2; exit}')
 endef
 
-.PHONY: setup build init-perms up down etcd-reset reset psql pgb verify load logs stats \
+.PHONY: setup build init-perms up down reset etcd-reset psql pgb verify load logs stats \
         backup-now verify-backup restore-to-point drop-for-pitr \
         start-restore-check stop-restore-check \
-        ha-status ha-failover ha-switchover ha-restart
+        ha-status ha-failover ha-switchover ha-restart \
+        ansible-check ansible-syntax
 
 # ============================================================
 # Подготовка / сборка
@@ -38,6 +40,7 @@ setup:
 build:
 	$(COMPOSE) build pg1
 
+# init-perms — оставлен для совместимости (Ansible делает chown в роли perms)
 init-perms:
 	@for v in pg-lab_pg1data pg-lab_pg2data pg-lab_pg3data; do \
 	  if [ "$$(docker run --rm -u postgres -v $$v:/home/postgres/pgdata postgres:16 stat -c '%U' /home/postgres/pgdata 2>/dev/null)" != "postgres" ]; then \
@@ -50,29 +53,16 @@ init-perms:
 	done
 
 # ============================================================
-# up / down / reset
+# up / down / reset — через Ansible (v0.5)
 # ============================================================
 
-up: setup build init-perms
-	$(COMPOSE) up -d
-	@echo "Ждём готовности кластера (таймаут 120с)..."
-	@for i in $$(seq 1 60); do \
-	  CTL=$$(for n in pg1 pg2 pg3; do \
-	    if docker exec pg-lab-$$n patronictl -c /etc/patroni/patroni.yml list >/dev/null 2>&1; then \
-	      echo pg-lab-$$n; break; \
-	    fi; \
-	  done); \
-	  if [ -n "$$CTL" ] && docker exec $$CTL patronictl -c /etc/patroni/patroni.yml list 2>/dev/null | grep -q Leader; then \
-	    echo "Кластер поднят"; break; \
-	  fi; \
-	  sleep 2; \
-	done
-	@CTL=$$(for n in pg1 pg2 pg3; do \
-	  if docker exec pg-lab-$$n patronictl -c /etc/patroni/patroni.yml list >/dev/null 2>&1; then \
-	    echo pg-lab-$$n; break; \
-	  fi; \
-	done); \
-	if [ -n "$$CTL" ]; then docker exec $$CTL patronictl -c /etc/patroni/patroni.yml list; else echo "!!! Leader не появился — смотрите docker logs pg-lab-pg1"; fi
+ANSIBLE := ansible-playbook -i ansible/inventory/hosts.yml ansible/playbook.yml
+
+up: setup
+	$(ANSIBLE)
+
+reset: setup
+	$(ANSIBLE) -e reset=true
 
 down:
 	$(COMPOSE) down
@@ -80,34 +70,6 @@ down:
 etcd-reset:
 	@echo "Очистка ключей Patroni в etcd..."
 	docker exec pg-lab-etcd etcdctl del --prefix /pg-lab/ || true
-
-# ВАЖНО: reset сносит тома (-v), поднимает etcd, чистит ключи, поднимает всё
-reset:
-	$(COMPOSE) down -v --remove-orphans
-	@docker volume rm pg-lab_pg1data pg-lab_pg2data pg-lab_pg3data pg-lab_pgdata_restore 2>/dev/null || true
-	$(COMPOSE) up -d etcd
-	@sleep 5
-	@docker exec pg-lab-etcd etcdctl del --prefix /pg-lab/ || true
-	$(MAKE) init-perms
-	$(COMPOSE) up -d
-	@echo "Ждём готовности кластера (таймаут 120с)..."
-	@for i in $$(seq 1 60); do \
-	  CTL=$$(for n in pg1 pg2 pg3; do \
-	    if docker exec pg-lab-$$n patronictl -c /etc/patroni/patroni.yml list >/dev/null 2>&1; then \
-	      echo pg-lab-$$n; break; \
-	    fi; \
-	  done); \
-	  if [ -n "$$CTL" ] && docker exec $$CTL patronictl -c /etc/patroni/patroni.yml list 2>/dev/null | grep -q Leader; then \
-	    echo "Кластер сброшен."; break; \
-	  fi; \
-	  sleep 2; \
-	done
-	@CTL=$$(for n in pg1 pg2 pg3; do \
-	  if docker exec pg-lab-$$n patronictl -c /etc/patroni/patroni.yml list >/dev/null 2>&1; then \
-	    echo pg-lab-$$n; break; \
-	  fi; \
-	done); \
-	if [ -n "$$CTL" ]; then docker exec $$CTL patronictl -c /etc/patroni/patroni.yml list; else echo "!!! Leader не появился"; fi
 
 # ============================================================
 # Клиентские команды (через HAProxy / динамический лидер)
@@ -182,6 +144,7 @@ restore-to-point:
 	@echo "Запустите проверочный инстанс: make start-restore-check"
 
 start-restore-check:
+	docker rm -f pg-lab-postgres-restore 2>/dev/null || true
 	docker run -d --name pg-lab-postgres-restore \
 	  --network pg-lab_default \
 	  -e POSTGRES_PASSWORD=$${POSTGRES_PASSWORD:-postgres} \
@@ -223,3 +186,13 @@ ha-restart:
 	@CTL=$(call patroni_ctl); \
 	if [ -z "$$CTL" ]; then echo "Нет живой ноды"; exit 1; fi; \
 	docker exec $$CTL patronictl -c /etc/patroni/patroni.yml restart pg-lab --force
+
+# ============================================================
+# Ansible (проверка)
+# ============================================================
+
+ansible-syntax:
+	$(ANSIBLE) --syntax-check
+
+ansible-check:
+	$(ANSIBLE) --check

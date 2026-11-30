@@ -1,0 +1,30 @@
+---
+- name: "Проверить статус контейнеров"
+  ansible.builtin.command: >
+    docker compose -f {{ compose_file }} --env-file {{ env_file }} ps --format json
+  args:
+    chdir: "{{ project_dir }}"
+  register: compose_ps
+  changed_when: false
+  failed_when: false
+
+- name: "docker compose up -d (если что-то не running)"
+  ansible.builtin.command: >
+    docker compose -f {{ compose_file }} --env-file {{ env_file }} up -d
+  args:
+    chdir: "{{ project_dir }}"
+  when: >
+    compose_ps.stdout is not search('"State":"running"') or
+    compose_ps.stdout is not search('"Health":"healthy"')
+  register: compose_up
+  changed_when: compose_up.rc == 0
+
+- name: "Подождать localstack healthy (до 60 с)"
+  ansible.builtin.command: >
+    docker inspect -f '{{ "{{" }}.State.Health.Status{{ "}}" }}' pg-lab-localstack
+  register: localstack_health
+  until: localstack_health.stdout == "healthy"
+  retries: 30
+  delay: 2
+  changed_when: false
+  failed_when: false

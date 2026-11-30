@@ -1,0 +1,76 @@
+---
+# 1. Создать тома pgdata (если нет) — docker volume create идемпотентен
+- name: "Создать тома pgdata"
+  ansible.builtin.command: docker volume create {{ item }}
+  loop:
+    - pg-lab_pg1data
+    - pg-lab_pg2data
+    - pg-lab_pg3data
+  register: volume_create
+  changed_when: false   # volume create идемпотентен — не считаем changed
+
+- name: "Создать том pgdata_restore (для PITR)"
+  ansible.builtin.command: docker volume create pg-lab_pgdata_restore
+  register: volume_create_restore
+  changed_when: false
+  failed_when: false
+
+# 2. Проверить владельца pgdata (до chown)
+- name: "Проверить владельца pgdata"
+  ansible.builtin.command: >
+    docker run --rm -u postgres -v {{ item }}:/home/postgres/pgdata postgres:16
+    stat -c '%U' /home/postgres/pgdata
+  loop:
+    - pg-lab_pg1data
+    - pg-lab_pg2data
+    - pg-lab_pg3data
+  register: pgdata_owner
+  changed_when: false
+  failed_when: false
+
+# 3. chown только если владелец НЕ postgres
+- name: "chown на тома pgdata (только если не postgres)"
+  ansible.builtin.command: >
+    docker run --rm -u root -v {{ item.item }}:/home/postgres/pgdata postgres:16
+    chown -R postgres:postgres /home/postgres/pgdata
+  loop: "{{ pgdata_owner.results }}"
+  when: item.stdout != "postgres"
+  register: chown_result
+  changed_when: chown_result.rc == 0
+
+- name: "Проверить владельца pgdata_restore"
+  ansible.builtin.command: >
+    docker run --rm -u postgres -v pg-lab_pgdata_restore:/home/postgres/pgdata postgres:16
+    stat -c '%U' /home/postgres/pgdata
+  register: restore_owner
+  changed_when: false
+  failed_when: false
+
+- name: "chown на том pgdata_restore (только если не postgres)"
+  ansible.builtin.command: >
+    docker run --rm -u root -v pg-lab_pgdata_restore:/home/postgres/pgdata postgres:16
+    chown -R postgres:postgres /home/postgres/pgdata
+  when: restore_owner.stdout != "postgres"
+  register: chown_restore
+  changed_when: chown_restore.rc == 0
+  failed_when: false
+
+# 4. Проверка: владелец pgdata = postgres
+- name: "Проверить, что pgdata принадлежит postgres"
+  ansible.builtin.command: >
+    docker run --rm -u postgres -v {{ item }}:/home/postgres/pgdata postgres:16
+    stat -c '%U' /home/postgres/pgdata
+  loop:
+    - pg-lab_pg1data
+    - pg-lab_pg2data
+    - pg-lab_pg3data
+  register: pgdata_owner_final
+  changed_when: false
+  failed_when: pgdata_owner_final.stdout != "postgres"
+
+- name: "Владелец pgdata"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout }}"
+  loop: "{{ pgdata_owner_final.results }}"
+  loop_control:
+    label: "{{ item.item }}"

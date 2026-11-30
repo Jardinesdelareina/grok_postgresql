@@ -1,0 +1,37 @@
+---
+- name: "Определить текущего лидера"
+  ansible.builtin.shell: |
+    for n in pg1 pg2 pg3; do
+      if docker exec pg-lab-$n {{ patroni_ctl_cmd }} list >/dev/null 2>&1; then
+        LEADER=$(docker exec pg-lab-$n {{ patroni_ctl_cmd }} list 2>/dev/null | awk '/Leader/ {print $2; exit}')
+        if [ -n "$LEADER" ]; then echo "$LEADER"; exit 0; fi
+      fi
+    done
+    exit 1
+  register: seed_leader
+  changed_when: false
+  failed_when: seed_leader.rc != 0
+
+- name: "Проверить, что customers есть (init.sql применён) — на лидере"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "pg-lab-{{ seed_leader.stdout }}"
+      - psql
+      - -U
+      - postgres
+      - -d
+      - shop
+      - -c
+      - "select count(*) from customers;"
+  register: customers_count
+  until: customers_count.rc == 0 and customers_count.stdout is search('[0-9]+')
+  retries: 30
+  delay: 2
+  changed_when: false
+  failed_when: customers_count.rc != 0
+
+- name: "customers count"
+  ansible.builtin.debug:
+    msg: "customers: {{ customers_count.stdout }}"

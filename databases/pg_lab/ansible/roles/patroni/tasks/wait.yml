@@ -1,0 +1,19 @@
+---
+- name: "Искать живую ноду + Leader"
+  ansible.builtin.shell: |
+    for n in pg1 pg2 pg3; do
+      if docker exec pg-lab-$n {{ patroni_ctl_cmd }} list >/dev/null 2>&1; then
+        if docker exec pg-lab-$n {{ patroni_ctl_cmd }} list 2>/dev/null | grep -q Leader; then
+          echo "ready"
+          exit 0
+        fi
+      fi
+    done
+    echo "not-ready"
+    exit 1
+  register: leader_check
+  until: leader_check.stdout == "ready"
+  retries: 60
+  delay: 2
+  changed_when: false
+  failed_when: leader_check.rc != 0

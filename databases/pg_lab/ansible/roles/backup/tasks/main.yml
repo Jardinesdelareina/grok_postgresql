@@ -1,0 +1,23 @@
+---
+- name: "Определить текущего лидера"
+  ansible.builtin.shell: |
+    for n in pg1 pg2 pg3; do
+      if docker exec pg-lab-$n {{ patroni_ctl_cmd }} list >/dev/null 2>&1; then
+        LEADER=$(docker exec pg-lab-$n {{ patroni_ctl_cmd }} list 2>/dev/null | awk '/Leader/ {print $2; exit}')
+        if [ -n "$LEADER" ]; then echo "$LEADER"; exit 0; fi
+      fi
+    done
+    exit 1
+  register: leader
+  changed_when: false
+
+- name: "pgBackRest stanza-create + check + full backup (на лидере)"
+  ansible.builtin.command: >
+    docker exec -u postgres pg-lab-{{ leader.stdout }} pgbackrest --stanza=pg-lab {{ item }}
+  loop:
+    - stanza-create
+    - check
+    - "backup --type=full"
+  register: backup_result
+  changed_when: backup_result.rc == 0
+  failed_when: backup_result.rc != 0

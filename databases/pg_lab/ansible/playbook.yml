@@ -1,0 +1,28 @@
+---
+- name: "pg-lab: поднять HA-кластер PostgreSQL с нуля"
+  hosts: all
+  gather_facts: true
+  vars:
+    reset: false   # -e reset=true → снести тома + etcd
+
+  roles:
+    - preflight        # Docker, порты, .env
+    - compose_etcd     # down -v, volume rm, up etcd, etcdctl del
+    - perms            # volume create + chown (ДО up -d всего)
+    - compose_all      # up -d (всё: pg1/pg2/pg3, haproxy, monitoring)
+    - patroni          # wait Leader, ha-status
+    - seed             # проверка customers (post_bootstrap)
+    - monitoring       # Prometheus/Alertmanager targets
+
+  post_tasks:
+    - name: "Итоговый статус кластера"
+      ansible.builtin.command: >
+        docker exec {{ pg_container_prefix }}{{ patroni_nodes[0] }}
+        {{ patroni_ctl_cmd }} list
+      register: final_status
+      changed_when: false
+      failed_when: false
+
+    - name: "Показать статус"
+      ansible.builtin.debug:
+        msg: "{{ final_status.stdout_lines }}"

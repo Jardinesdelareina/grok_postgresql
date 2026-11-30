@@ -1,0 +1,50 @@
+---
+- name: "Снести всё (down -v, volume rm, etcd del) — если reset=true"
+  when: reset | bool
+  block:
+    - name: "docker compose down -v"
+      ansible.builtin.command: >
+        docker compose -f {{ compose_file }} --env-file {{ env_file }} down -v --remove-orphans
+      args:
+        chdir: "{{ project_dir }}"
+      changed_when: true
+
+    - name: "Удалить тома pgdata"
+      ansible.builtin.command: >
+        docker volume rm pg-lab_pg1data pg-lab_pg2data pg-lab_pg3data pg-lab_pgdata_restore
+      register: volume_rm
+      changed_when: volume_rm.rc == 0
+      failed_when: false
+
+- name: "Проверить, запущен ли etcd"
+  ansible.builtin.command: docker ps --filter name=pg-lab-etcd --filter status=running -q
+  register: etcd_running
+  changed_when: false
+  failed_when: false
+
+- name: "Поднять etcd (если не running)"
+  ansible.builtin.command: >
+    docker compose -f {{ compose_file }} --env-file {{ env_file }} up -d etcd
+  args:
+    chdir: "{{ project_dir }}"
+  when: etcd_running.stdout == ""
+  register: etcd_up
+  changed_when: etcd_up.rc == 0
+
+- name: "Подождать etcd (5 с)"
+  ansible.builtin.pause:
+    seconds: 5
+
+- name: "Проверить ключи Patroni в etcd"
+  ansible.builtin.command: >
+    docker exec pg-lab-etcd etcdctl get --prefix /pg-lab/ --keys-only
+  register: etcd_keys
+  changed_when: false
+  failed_when: false
+
+- name: "Очистить ключи Patroni в etcd (только если есть)"
+  ansible.builtin.command: >
+    docker exec pg-lab-etcd etcdctl del --prefix /pg-lab/
+  when: etcd_keys.stdout | length > 0
+  register: etcd_del
+  changed_when: etcd_del.rc == 0

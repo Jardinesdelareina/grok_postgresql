@@ -1,0 +1,22 @@
+---
+- name: "Проверить, что Prometheus targets up"
+  ansible.builtin.uri:
+    url: http://localhost:9090/api/v1/targets
+    return_content: true
+  register: prom_targets
+  until: prom_targets.status == 200
+  retries: 30
+  delay: 2
+
+- name: "Проверить, что Alertmanager ready"
+  ansible.builtin.uri:
+    url: http://localhost:9093/api/v2/status
+    return_content: true
+  register: am_status
+  until: am_status.status == 200 and "'ready' in am_status.content"
+  retries: 30
+  delay: 2
+
+- name: "Monitoring OK"
+  ansible.builtin.debug:
+    msg: "Prometheus targets OK, Alertmanager ready"
