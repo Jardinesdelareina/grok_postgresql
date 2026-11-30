@@ -88,6 +88,7 @@
 - `psql ...:5001 -c "select pg_is_in_recovery();"` → `t` (replica)
 
 ### Ansible (v0.5)
+- `sudo apt install -y ansible`
 - `make up` — `ansible-playbook playbook.yml` (идемпотентно)
 - `make reset` — `ansible-playbook playbook.yml -e reset=true` (снести тома + etcd)
 - `make ansible-syntax` — `--syntax-check` (проверка синтаксиса, без выполнения)
