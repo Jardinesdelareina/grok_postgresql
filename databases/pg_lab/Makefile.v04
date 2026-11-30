@@ -3,9 +3,6 @@ COMPOSE := docker compose -f compose/docker-compose.yml --env-file .env
 
 PRIMARY_URL := postgresql://postgres:$${POSTGRES_PASSWORD:-postgres}@localhost:5000/shop
 
-# ============================================================
-# Утилиты: вычисляются ЛЕНИВО (при каждом вызове), не при старте make
-# ============================================================
 
 # Любая живая нода для patronictl (pg1 → pg2 → pg3)
 define patroni_ctl
@@ -26,10 +23,6 @@ endef
         start-restore-check stop-restore-check \
         ha-status ha-failover ha-switchover ha-restart
 
-# ============================================================
-# Подготовка / сборка
-# ============================================================
-
 setup:
 	@test -f .env || cp .env.example .env
 	@chmod +x app/load/load.sh config/patroni/post_bootstrap.sh 2>/dev/null || true
@@ -48,10 +41,6 @@ init-perms:
 	    echo "$$v: уже postgres, пропускаю"; \
 	  fi; \
 	done
-
-# ============================================================
-# up / down / reset
-# ============================================================
 
 up: setup build init-perms
 	$(COMPOSE) up -d
@@ -81,7 +70,7 @@ etcd-reset:
 	@echo "Очистка ключей Patroni в etcd..."
 	docker exec pg-lab-etcd etcdctl del --prefix /pg-lab/ || true
 
-# ВАЖНО: reset сносит тома (-v), поднимает etcd, чистит ключи, поднимает всё
+# сносит тома (-v), поднимает etcd, чистит ключи, поднимает всё
 reset:
 	$(COMPOSE) down -v --remove-orphans
 	@docker volume rm pg-lab_pg1data pg-lab_pg2data pg-lab_pg3data pg-lab_pgdata_restore 2>/dev/null || true
@@ -109,10 +98,6 @@ reset:
 	done); \
 	if [ -n "$$CTL" ]; then docker exec $$CTL patronictl -c /etc/patroni/patroni.yml list; else echo "!!! Leader не появился"; fi
 
-# ============================================================
-# Клиентские команды (через HAProxy / динамический лидер)
-# ============================================================
-
 psql:
 	@LEADER=$(call patroni_leader); \
 	test -n "$$LEADER" || (echo "Нет лидера. Проверьте make ha-status"; exit 1); \
@@ -137,10 +122,6 @@ stats:
 logs:
 	$(COMPOSE) logs -f --tail=100
 
-# ============================================================
-# Бэкапы: на текущем лидере (вычисляется в рецепте)
-# ============================================================
-
 backup-now:
 	@LEADER=$(call patroni_leader); \
 	test -n "$$LEADER" || (echo "Нет лидера"; exit 1); \
@@ -158,10 +139,6 @@ verify-backup:
 
 drop-for-pitr:
 	psql "$(PRIMARY_URL)" -c "drop table if exists customers cascade;"
-
-# ============================================================
-# PITR: restore в отдельный том (не зависит от лидера)
-# ============================================================
 
 restore-to-point:
 	@test -n "$(T)" || (echo "Usage: make restore-to-point T='2026-11-27 20:41:17'"; exit 1)
@@ -196,10 +173,6 @@ start-restore-check:
 
 stop-restore-check:
 	docker rm -f pg-lab-postgres-restore 2>/dev/null || true
-
-# ============================================================
-# HA: любые команды через живую ноду (patronictl читает etcd)
-# ============================================================
 
 ha-status:
 	@CTL=$(call patroni_ctl); \
