@@ -1,4 +1,42 @@
-# pg-lab — production-like стенд PostgreSQL для обучения DBA
+# pg-lab — Отказоустойчивый кластер PostgreSQL (HA, PITR, IaC, Observability)
+
+Production-like стенд отказоустойчивого кластера **PostgreSQL 16** с автоматическим фейловером, синхронной репликацией (RPO=0), резервным копированием в S3 и развертыванием через **Ansible**.
+
+---
+
+## 🏗 Архитектура и стек
+
+* **Стек:** PostgreSQL 16, Patroni 4.1.5 + etcd 3.5, HAProxy 2.9, PgBouncer, pgBackRest 2.60 + LocalStack S3, Ansible, Docker Compose, Prometheus + Grafana (дашборд ID `9628`) + Alertmanager.
+
+---
+
+## ⚙️ Инженерные решения и Trade-offs
+
+* **Синхронная репликация (RPO=0):** Гарантирует нулевую потерю данных, с компромиссом в виде блокировки записи при недоступности реплик.
+* **Безопасность репликации:** Использование слотов и `pg_rewind` предотвращает потерю WAL и избавляет от полной переинициализации узлов.
+* **Изолированный PITR и динамика:** Восстановление на точку во времени вынесено в изолированный том на порт 5433, а скрипты `Makefile` динамически определяют лидера через Patroni API.
+
+---
+
+## 🚀 Быстрый старт и доступы
+
+```bash
+cp .env.example .env && make up
+make ha-status
+make load
+```
+
+* **PgBouncer:** `localhost:6432` | **HAProxy (RW/RO):** `localhost:5000` / `5001` | **Patroni API:** `8008..8010` | **Grafana / Alertmanager:** `localhost:3000` / `9093`.
+
+---
+
+## 🧪 Проверенные боевые сценарии (Runbook)
+
+* **Switchover / Failover:** Плановый переход через `make ha-switchover TO=pg2` или автоматический фейловер при остановке лидера (`docker stop pg-lab-pg1`).
+* **PITR:** Создание бэкапа (`make backup-now`), симуляция сбоя и восстановление на таймстемп в изолированную среду (`make restore-to-point`).
+
+Полную структуру репозитория и конфигурации вы можете найти в исходных файлах проекта.
+
 
 ## Запуск (Windows 11 + Docker Desktop + WSL2)
 1. Скопировать `.env.example` в `.env` (или `make setup`)
@@ -220,3 +258,14 @@ Dashboards → Import → ID 9628 → datasource Prometheus → Import
 | `database "shop" does not exist` на 5433 | `postgres` без `-D` (initdb в `/var/lib/postgresql/data`) | `postgres -D /home/postgres/pgdata/data` в `start-restore-check` |
 | `changed=8` при повторе `make up` | `command`/`shell` всегда `changed` | `changed_when: false` / `when` (уже в ролях v0.5) |
 
+
+### FAQ
+
+<b>Q:</b> Как работает связка Patroni + etcd + HAProxy?
+
+<b>R:</b> Как только мастер перестает обновлять ключ в etcd (истекает ttl), Patroni выбирает новую реплику лидером, а HAProxy перенаправляет на неё трафик.
+
+
+<b>Q:</b> Что такое `split-brain`?
+
+<b>R:</b> Это ситуация, когда в кластере с репликацией две или более ноды одновременно считают себя primary и принимают записи независимо друг от друга.
