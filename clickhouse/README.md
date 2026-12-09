@@ -121,6 +121,77 @@ ClickHouse — колоночная OLAP-СУБД с открытым исход
 
 # Основы ClickHouse
 
+```sql
+CREATE TABLE [IF NOT EXISTS] db.t
+(
+    col1 Type1 [DEFAULT|MATERIALIZED|ALIAS expr] [CODEC(...)] [TTL ...],
+    ...
+    INDEX idx_name expr TYPE minmax GRANULARITY 1,
+    PROJECTION proj_name (SELECT ...)
+)
+ENGINE = MergeTree
+PARTITION BY ...
+ORDER BY ...
+PRIMARY KEY ...
+SAMPLE BY ...
+TTL ...
+SETTINGS ...
+COMMENT '...';
+```
+
+Параметры:
+
+* `ORDER BY` — обязателен. Физическая сортировка внутри парта + разреженный первичный индекс. Главный выбор при проектировании.
+Правило: колонки, по которым фильтруем/группируем.
+
+* `PARTITION BY` — обычно по месяцу/дню. Партиция = директория с партами.
+<b>DROP PARTITION</b> — O(1), главный способ удаления старых данных.
+Слишком мелко - «too many parts». Слишком крупно - неудобно удалять.
+
+`PRIMARY KEY` — по умолчанию = ORDER BY. Можно задать префикс ORDER BY явно.
+
+`SETTINGS index_granularity = 8192` — строк в грануле. Менять редко.
+
+`TTL ts + INTERVAL 90 DAY` — автоудаление по возрасту.
+
+`COMMENT` — комментарий к таблице/колонке.
+
+
+### Семейство MergeTree
+
+| Движок | Назначение |
+|---|---|
+| `MergeTree` | База, без доп. логики |
+| `ReplacingMergeTree` | Дедупликация по ключу (upsert) |
+| `SummingMergeTree` | Суммирование числовых колонок при merge |
+| `AggregatingMergeTree` | Хранение `AggregateFunction`-состояний |
+| `CollapsingMergeTree` | «Сворачивание» пар строк (sign) |
+| `VersionedCollapsingMergeTree` | То же + версия |
+| `ReplicatedMergeTree` | Репликация через Keeper |
+| `Distributed` | Шардирование поверх локальных MergeTree |
+| `Replicated*` варианты | Для всех выше |
+
+### Прочие движки
+
+- `Memory` — в RAM, для справочников/тестов.
+- `Log`, `TinyLog`, `StripeLog` — простые, для маленьких таблиц.
+- `Dictionary` — словари.
+- `PostgreSQL`, `MySQL` — внешние таблицы (Модуль 5).
+- `Kafka`, `RabbitMQ` — потоковые источники.
+- `File`, `S3`, `HDFS` — внешние файлы/хранилища.
+- `Null` — «чёрная дыра» (для тестов).
+- `View`, `MaterializedView` — представления.
+- `Buffer` — буферизация вставок.
+
+### Табличные функции (аналог «таблиц без CREATE»)
+
+- `numbers(N)` — `0..N-1` (аналог `generate_series`).
+- `numbers(start, end)`.
+- `remote(...)`, `clusterAllReplicas(...)` — удалённые таблицы.
+- `file(...)`, `s3(...)`, `url(...)` — файлы/облака/HTTP.
+- `postgresql(...)`, `mysql(...)` — внешние БД.
+- `system.*` — системные таблицы.
+
 ### Семейство MergeTree
 
 | Движок | Назначение |
